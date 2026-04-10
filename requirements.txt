@@ -3,3 +3,5 @@ pdfplumber
 pytesseract
 pillow
 pandas
+anthropic
+openpyxl
