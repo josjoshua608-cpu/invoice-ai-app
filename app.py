@@ -3,7 +3,12 @@ import pdfplumber
 import pytesseract
 from PIL import Image
 import pandas as pd
-import io
+from anthropic import Anthropic
+
+# ─────────────────────────────────────────────
+# Claude Setup
+# ─────────────────────────────────────────────
+client = Anthropic(api_key=st.secrets["ANTHROPIC_API_KEY"])
 
 # ─────────────────────────────────────────────
 # Configuration
@@ -11,19 +16,19 @@ import io
 VALID_USER = {"username": "admin", "password": "admin123"}
 
 st.set_page_config(
-    page_title="Document Extractor",
+    page_title="AI Invoice Extractor",
     page_icon="📄",
     layout="centered",
 )
 
 # ─────────────────────────────────────────────
-# Session state initialisation
+# Session state
 # ─────────────────────────────────────────────
 if "logged_in" not in st.session_state:
     st.session_state.logged_in = False
 
 # ─────────────────────────────────────────────
-# Helper: text extraction
+# Extraction Functions
 # ─────────────────────────────────────────────
 def extract_from_pdf(file) -> str:
     text_parts = []
@@ -32,12 +37,12 @@ def extract_from_pdf(file) -> str:
             page_text = page.extract_text()
             if page_text:
                 text_parts.append(f"--- Page {i} ---\n{page_text}")
-    return "\n\n".join(text_parts) if text_parts else "No text could be extracted from this PDF."
+    return "\n\n".join(text_parts) if text_parts else "No text extracted."
 
 def extract_from_image(file) -> str:
     image = Image.open(file)
     text = pytesseract.image_to_string(image)
-    return text.strip() if text.strip() else "No text could be extracted from this image."
+    return text.strip() if text.strip() else "No text extracted."
 
 def extract_from_excel(file) -> str:
     xl = pd.ExcelFile(file)
@@ -45,94 +50,102 @@ def extract_from_excel(file) -> str:
     for sheet in xl.sheet_names:
         df = xl.parse(sheet)
         parts.append(f"--- Sheet: {sheet} ---\n{df.to_string(index=False)}")
-    return "\n\n".join(parts) if parts else "No data found in this Excel file."
+    return "\n\n".join(parts)
 
 # ─────────────────────────────────────────────
-# Login page
+# Claude AI Extraction
 # ─────────────────────────────────────────────
-def show_login():
-    st.markdown("<h1 style='text-align:center'>🔐 Document Extractor</h1>", unsafe_allow_html=True)
-    st.markdown("<p style='text-align:center; color:gray;'>Sign in to continue</p>", unsafe_allow_html=True)
-    st.markdown("---")
+def extract_with_claude(text):
+    prompt = f"""
+You are an expert in invoice data extraction.
 
-    col1, col2, col3 = st.columns([1, 2, 1])
-    with col2:
-        username = st.text_input("Username", placeholder="Enter username")
-        password = st.text_input("Password", type="password", placeholder="Enter password")
-        login_btn = st.button("Login", use_container_width=True, type="primary")
+Extract the following fields:
+- invoice_number
+- invoice_date
+- supplier_name
+- consignee_name
+- total_amount
+- currency
+- items (description, quantity, unit_price, total_value)
 
-        if login_btn:
-            if username == VALID_USER["username"] and password == VALID_USER["password"]:
-                st.session_state.logged_in = True
-                st.rerun()
-            else:
-                st.error("Invalid username or password.")
+Return ONLY valid JSON.
 
-# ─────────────────────────────────────────────
-# Main app page
-# ─────────────────────────────────────────────
-def show_main_app():
-    # Header row with logout
-    col_title, col_btn = st.columns([5, 1])
-    with col_title:
-        st.markdown("<h1>📄 Document Text Extractor</h1>", unsafe_allow_html=True)
-    with col_btn:
-        st.markdown("<br>", unsafe_allow_html=True)
-        if st.button("Logout"):
-            st.session_state.logged_in = False
-            st.rerun()
+Invoice Data:
+{text}
+"""
 
-    st.markdown("Upload a **PDF**, **Image**, or **Excel** file to extract its text content.")
-    st.markdown("---")
-
-    # File uploader
-    uploaded_file = st.file_uploader(
-        "Choose a file",
-        type=["pdf", "jpg", "jpeg", "png", "xlsx"],
-        help="Supported formats: PDF, JPG, PNG, XLSX",
+    response = client.messages.create(
+        model="claude-3-haiku-20240307",
+        max_tokens=1500,
+        messages=[{"role": "user", "content": prompt}]
     )
 
-    if uploaded_file is not None:
+    return response.content[0].text
+
+# ─────────────────────────────────────────────
+# Login Page
+# ─────────────────────────────────────────────
+def show_login():
+    st.markdown("<h1 style='text-align:center'>🔐 AI Invoice Extractor</h1>", unsafe_allow_html=True)
+    st.markdown("<p style='text-align:center; color:gray;'>Login to continue</p>", unsafe_allow_html=True)
+    st.markdown("---")
+
+    username = st.text_input("Username")
+    password = st.text_input("Password", type="password")
+
+    if st.button("Login"):
+        if username == VALID_USER["username"] and password == VALID_USER["password"]:
+            st.session_state.logged_in = True
+            st.rerun()
+        else:
+            st.error("Invalid credentials")
+
+# ─────────────────────────────────────────────
+# Main App
+# ─────────────────────────────────────────────
+def show_main_app():
+    st.title("📄 AI Invoice Extractor")
+
+    if st.button("Logout"):
+        st.session_state.logged_in = False
+        st.rerun()
+
+    st.markdown("Upload PDF / Image / Excel invoice")
+
+    uploaded_file = st.file_uploader(
+        "Upload file",
+        type=["pdf", "jpg", "jpeg", "png", "xlsx"]
+    )
+
+    if uploaded_file:
         file_type = uploaded_file.name.split(".")[-1].lower()
 
-        st.markdown(f"**File:** `{uploaded_file.name}`  |  **Type:** `{file_type.upper()}`")
-        st.markdown("")
+        if st.button("🔍 Extract & Analyze"):
 
-        extract_btn = st.button("🔍 Extract Text", type="primary", use_container_width=True)
+            with st.spinner("Extracting text..."):
+                if file_type == "pdf":
+                    text = extract_from_pdf(uploaded_file)
+                elif file_type in ["jpg", "jpeg", "png"]:
+                    text = extract_from_image(uploaded_file)
+                elif file_type == "xlsx":
+                    text = extract_from_excel(uploaded_file)
+                else:
+                    st.error("Unsupported file")
+                    return
 
-        if extract_btn:
-            with st.spinner("Extracting text…"):
+            st.subheader("📋 Raw Extracted Text")
+            st.text_area("", text, height=250)
+
+            # AI Processing
+            with st.spinner("🤖 AI is analyzing invoice..."):
                 try:
-                    if file_type == "pdf":
-                        result = extract_from_pdf(uploaded_file)
+                    ai_output = extract_with_claude(text)
 
-                    elif file_type in ("jpg", "jpeg", "png"):
-                        result = extract_from_image(uploaded_file)
-
-                    elif file_type == "xlsx":
-                        result = extract_from_excel(uploaded_file)
-
-                    else:
-                        result = "Unsupported file type."
-
-                    st.markdown("### 📋 Extracted Text")
-                    st.text_area(
-                        label="",
-                        value=result,
-                        height=400,
-                        label_visibility="collapsed",
-                    )
-                    st.download_button(
-                        label="⬇️ Download as .txt",
-                        data=result.encode("utf-8"),
-                        file_name=f"{uploaded_file.name}_extracted.txt",
-                        mime="text/plain",
-                    )
+                    st.subheader("🤖 AI Extracted Data")
+                    st.text_area("", ai_output, height=300)
 
                 except Exception as e:
-                    st.error(f"An error occurred during extraction: {e}")
-    else:
-        st.info("⬆️ Upload a file above to get started.")
+                    st.error(f"AI processing failed: {e}")
 
 # ─────────────────────────────────────────────
 # Router
